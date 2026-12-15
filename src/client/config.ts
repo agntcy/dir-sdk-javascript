@@ -49,6 +49,8 @@ function parseCommaScopes(value: string | undefined, defaultList: string[]): str
 export class Config {
   static DEFAULT_SERVER_ADDRESS = '127.0.0.1:8888';
   static DEFAULT_SPIFFE_ENDPOINT_SOCKET = '';
+  /** Seconds to wait for the first X.509-SVID in x509 mode. */
+  static DEFAULT_SPIFFE_SVID_TIMEOUT = 30;
   static DEFAULT_AUTH_MODE = '';
   static DEFAULT_AUTH_TOKEN = '';
   static DEFAULT_JWT_AUDIENCE = '';
@@ -67,6 +69,8 @@ export class Config {
 
   serverAddress: string;
   spiffeEndpointSocket: string;
+  /** Seconds to wait for the first X.509-SVID in x509 mode, e.g. until SPIRE has issued the identity. */
+  spiffeSvidTimeout: number;
   authMode: AuthMode;
   authToken: string;
   /** Backward-compatible alias for `authToken`. */
@@ -104,6 +108,7 @@ export class Config {
     oidcAuthTimeout = Config.DEFAULT_OIDC_AUTH_TIMEOUT,
     oidcScopes: string[] | undefined = undefined,
     oidcAccessToken: string | undefined = undefined,
+    spiffeSvidTimeout = Config.DEFAULT_SPIFFE_SVID_TIMEOUT,
   ) {
     const resolvedAuthToken = [authToken, oidcAccessToken].find(Boolean) ?? '';
 
@@ -117,6 +122,7 @@ export class Config {
 
     this.serverAddress = serverAddress;
     this.spiffeEndpointSocket = spiffeEndpointSocket;
+    this.spiffeSvidTimeout = spiffeSvidTimeout;
     this.authMode = authMode;
     this.authToken = resolvedAuthToken;
     this.oidcAccessToken = resolvedAuthToken;
@@ -139,6 +145,10 @@ export class Config {
     const serverAddress = env[`${prefix}SERVER_ADDRESS`] ?? Config.DEFAULT_SERVER_ADDRESS;
     const spiffeEndpointSocketPath =
       env[`${prefix}SPIFFE_SOCKET_PATH`] ?? Config.DEFAULT_SPIFFE_ENDPOINT_SOCKET;
+    const spiffeSvidTimeout = parseFloatEnv(
+      env[`${prefix}SPIFFE_SVID_TIMEOUT`],
+      Config.DEFAULT_SPIFFE_SVID_TIMEOUT,
+    );
     const authMode = (env[`${prefix}AUTH_MODE`] ?? Config.DEFAULT_AUTH_MODE) as AuthMode;
     const authToken = env[`${prefix}AUTH_TOKEN`] ?? Config.DEFAULT_AUTH_TOKEN;
     const jwtAudience = env[`${prefix}JWT_AUDIENCE`] ?? Config.DEFAULT_JWT_AUDIENCE;
@@ -184,6 +194,7 @@ export class Config {
       oidcAuthTimeout,
       oidcScopes,
       undefined,
+      spiffeSvidTimeout,
     );
   }
 }

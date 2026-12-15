@@ -4,13 +4,20 @@
 import { readFileSync } from 'node:fs';
 import type * as http2 from 'node:http2';
 
-import type { Transport } from '@connectrpc/connect';
+import type { ContextValues, StreamResponse, Transport, UnaryResponse } from '@connectrpc/connect';
+import type {
+  DescMessage,
+  DescMethodStreaming,
+  DescMethodUnary,
+  MessageInitShape,
+} from '@bufbuild/protobuf';
 import { createGrpcTransport as createConnectGrpcTransport } from '@connectrpc/connect-node';
 import { createClient as createClientSpiffe, type X509SVID } from 'spiffe';
 
 import type { Config } from '../config.js';
 import type { OAuthTokenHolder } from '../auth/oauthPkce.js';
 import { createBearerAuthInterceptor, createJwtAuthInterceptor } from './interceptors.js';
+import { X509SvidSource } from './x509Source.js';
 
 function convertToPEM(bytes: Uint8Array, label: string): string {
   let binary = '';
@@ -55,32 +62,53 @@ export function createOidcTransport(config: Config, holder: OAuthTokenHolder): T
   });
 }
 
-async function createX509Transport(config: Config): Promise<Transport> {
-  if (config.spiffeEndpointSocket === '') {
-    throw new Error('SPIFFE socket path is required for X.509 authentication');
+/**
+ * Transport that follows SVID rotation: calls go to the current inner
+ * transport, and `update` swaps in one built from a newer SVID. Connections
+ * already open keep working; new connections use the new certificate.
+ */
+export class RotatingTransport implements Transport {
+  private inner: Transport;
+  private readonly source: X509SvidSource | null;
+
+  constructor(inner: Transport, source: X509SvidSource | null = null) {
+    this.inner = inner;
+    this.source = source;
   }
 
-  const client = createClientSpiffe(config.spiffeEndpointSocket);
-
-  let svid: X509SVID = {
-    spiffeId: '',
-    hint: '',
-    x509Svid: new Uint8Array(),
-    x509SvidKey: new Uint8Array(),
-    bundle: new Uint8Array(),
-  };
-
-  const svidStream = client.fetchX509SVID({});
-  for await (const message of svidStream.responses) {
-    message.svids.forEach((_svid) => {
-      svid = _svid;
-    });
-
-    if (message.svids.length > 0) {
-      break;
-    }
+  update(next: Transport): void {
+    this.inner = next;
   }
 
+  unary<I extends DescMessage, O extends DescMessage>(
+    method: DescMethodUnary<I, O>,
+    signal: AbortSignal | undefined,
+    timeoutMs: number | undefined,
+    header: HeadersInit | undefined,
+    input: MessageInitShape<I>,
+    contextValues?: ContextValues,
+  ): Promise<UnaryResponse<I, O>> {
+    return this.inner.unary(method, signal, timeoutMs, header, input, contextValues);
+  }
+
+  stream<I extends DescMessage, O extends DescMessage>(
+    method: DescMethodStreaming<I, O>,
+    signal: AbortSignal | undefined,
+    timeoutMs: number | undefined,
+    header: HeadersInit | undefined,
+    input: AsyncIterable<MessageInitShape<I>>,
+    contextValues?: ContextValues,
+  ): Promise<StreamResponse<I, O>> {
+    return this.inner.stream(method, signal, timeoutMs, header, input, contextValues);
+  }
+
+  /** Stops following the Workload API; the current transport stays usable. */
+  close(): void {
+    this.source?.close();
+  }
+}
+
+function x509TransportFor(config: Config, svid: X509SVID): Transport {
   return createConnectGrpcTransport({
     baseUrl: config.serverAddress,
     nodeOptions: secureNodeOptions(config, {
@@ -89,6 +117,35 @@ async function createX509Transport(config: Config): Promise<Transport> {
       key: convertToPEM(svid.x509SvidKey, 'PRIVATE KEY'),
     }),
   });
+}
+
+/**
+ * Builds the x509 transport from a source: waits for the first SVID (up to
+ * `config.spiffeSvidTimeout` seconds) and then follows its rotations.
+ */
+export async function createX509TransportFromSource(
+  config: Config,
+  source: X509SvidSource,
+): Promise<RotatingTransport> {
+  let first: X509SVID;
+  try {
+    first = await source.waitForFirst(config.spiffeSvidTimeout * 1000);
+  } catch (e) {
+    source.close();
+    throw e;
+  }
+  const transport = new RotatingTransport(x509TransportFor(config, first), source);
+  source.onUpdate((svid) => {
+    transport.update(x509TransportFor(config, svid));
+  });
+  return transport;
+}
+
+async function createX509Transport(config: Config): Promise<Transport> {
+  if (config.spiffeEndpointSocket === '') {
+    throw new Error('SPIFFE socket path is required for X.509 authentication');
+  }
+  return createX509TransportFromSource(config, new X509SvidSource(config.spiffeEndpointSocket));
 }
 
 async function createJWTTransport(config: Config): Promise<Transport> {

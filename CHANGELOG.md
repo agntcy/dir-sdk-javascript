@@ -5,6 +5,18 @@
 
 ## Unreleased
 
+### Fixed
+
+- x509 mode follows SPIFFE X.509-SVID rotation: the transport keeps the Workload API `FetchX509SVID` stream open and
+  presents the current SVID and trust bundle on new connections, so a long-lived `Client` keeps connecting after the
+  SVID it started with has expired. Client creation now waits for SPIRE to issue the first SVID (retrying on
+  "no identity issued") up to `spiffeSvidTimeout` seconds (`DIRECTORY_CLIENT_SPIFFE_SVID_TIMEOUT`, default 30).
+
+### Added
+
+- `Client.close()` stops following the Workload API in x509 mode.
+- `Config.spiffeSvidTimeout`, appended as the last `Config` constructor parameter.
+
 ## 1.9.2 (2026-11-27)
 
 ### Added
