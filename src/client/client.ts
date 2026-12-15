@@ -112,6 +112,9 @@ export class Client {
   /** @internal */
   identityService: IdentityService;
 
+  /** @internal */
+  private readonly grpcTransport: Transport;
+
   constructor(config?: Config, grpcTransport?: Transport) {
     const resolvedConfig = config ?? Config.loadFromEnv();
     this.config = resolvedConfig;
@@ -131,6 +134,8 @@ export class Client {
         });
       }
     }
+
+    this.grpcTransport = transport;
 
     this.storeClient = createClient(store_v1.StoreService, transport);
     this.routingClient = createClient(routing_v1.RoutingService, transport);
@@ -158,6 +163,14 @@ export class Client {
     return createGrpcTransport(config, {
       oidcTokenHolder: options?.oidcTokenHolder,
     });
+  }
+
+  /**
+   * Releases background resources. In x509 mode this stops following the
+   * SPIFFE Workload API; the client keeps working with the last SVID it saw.
+   */
+  close(): void {
+    (this.grpcTransport as { close?: () => void }).close?.();
   }
 
   hasCachedOAuthToken(): boolean {

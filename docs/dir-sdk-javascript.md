@@ -56,6 +56,8 @@ export DIRECTORY_CLIENT_SERVER_ADDRESS="localhost:8888"
 export DIRECTORY_CLIENT_SERVER_ADDRESS="localhost:8888"
 export DIRECTORY_CLIENT_AUTH_MODE="x509"
 export DIRECTORY_CLIENT_SPIFFE_SOCKET_PATH="/tmp/agent.sock"
+# Seconds to wait for SPIRE to issue the first X.509-SVID, or trust bundle in jwt mode (default 30)
+export DIRECTORY_CLIENT_SPIFFE_SVID_TIMEOUT="30"
 
 # JWT / SPIFFE
 export DIRECTORY_CLIENT_AUTH_MODE="jwt"
