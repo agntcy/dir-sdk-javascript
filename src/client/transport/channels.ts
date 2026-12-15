@@ -12,12 +12,12 @@ import type {
   MessageInitShape,
 } from '@bufbuild/protobuf';
 import { createGrpcTransport as createConnectGrpcTransport } from '@connectrpc/connect-node';
-import { createClient as createClientSpiffe, type X509SVID } from 'spiffe';
+import type { X509SVID } from 'spiffe';
 
 import type { Config } from '../config.js';
 import type { OAuthTokenHolder } from '../auth/oauthPkce.js';
 import { createBearerAuthInterceptor, createJwtAuthInterceptor } from './interceptors.js';
-import { X509SvidSource } from './x509Source.js';
+import { X509BundleSource, X509SvidSource, splitDerCertificates } from './x509Source.js';
 
 function convertToPEM(bytes: Uint8Array, label: string): string {
   let binary = '';
@@ -28,6 +28,12 @@ function convertToPEM(bytes: Uint8Array, label: string): string {
   const base64String = btoa(binary);
   const lines = base64String.match(/.{1,64}/g) ?? [];
   return [`-----BEGIN ${label}-----`, ...lines, `-----END ${label}-----`].join('\n');
+}
+
+/** One PEM block per DER certificate, so chains and bundles with several certificates parse. */
+function certificatesToPEM(der: Uint8Array | Uint8Array[]): string {
+  const certs = Array.isArray(der) ? der : splitDerCertificates(der);
+  return certs.map((cert) => convertToPEM(cert, 'CERTIFICATE')).join('\n');
 }
 
 function secureNodeOptions(
@@ -69,9 +75,9 @@ export function createOidcTransport(config: Config, holder: OAuthTokenHolder): T
  */
 export class RotatingTransport implements Transport {
   private inner: Transport;
-  private readonly source: X509SvidSource | null;
+  private readonly source: { close(): void } | null;
 
-  constructor(inner: Transport, source: X509SvidSource | null = null) {
+  constructor(inner: Transport, source: { close(): void } | null = null) {
     this.inner = inner;
     this.source = source;
   }
@@ -112,8 +118,8 @@ function x509TransportFor(config: Config, svid: X509SVID): Transport {
   return createConnectGrpcTransport({
     baseUrl: config.serverAddress,
     nodeOptions: secureNodeOptions(config, {
-      ca: convertToPEM(svid.bundle, 'TRUSTED CERTIFICATE'),
-      cert: convertToPEM(svid.x509Svid, 'CERTIFICATE'),
+      ca: certificatesToPEM(svid.bundle),
+      cert: certificatesToPEM(svid.x509Svid),
       key: convertToPEM(svid.x509SvidKey, 'PRIVATE KEY'),
     }),
   });
@@ -148,36 +154,44 @@ async function createX509Transport(config: Config): Promise<Transport> {
   return createX509TransportFromSource(config, new X509SvidSource(config.spiffeEndpointSocket));
 }
 
-async function createJWTTransport(config: Config): Promise<Transport> {
-  if (config.spiffeEndpointSocket === '') {
-    throw new Error('SPIFFE socket path is required for JWT authentication');
-  }
-
-  const client = createClientSpiffe(config.spiffeEndpointSocket);
-
-  let bundle: Uint8Array | null = null;
-  const bundleStream = client.fetchX509Bundles({});
-  for await (const message of bundleStream.responses) {
-    for (const [, bundleData] of Object.entries(message.bundles)) {
-      bundle = new Uint8Array(bundleData);
-      break;
-    }
-    if (bundle !== null) {
-      break;
-    }
-  }
-
-  if (bundle === null || bundle.length === 0) {
-    throw new Error('Failed to fetch X.509 bundle from SPIRE: no bundles returned');
-  }
-
+function jwtTransportFor(config: Config, bundle: Uint8Array[]): Transport {
   return createConnectGrpcTransport({
     baseUrl: config.serverAddress,
     interceptors: [createJwtAuthInterceptor(config)],
     nodeOptions: secureNodeOptions(config, {
-      ca: convertToPEM(bundle, 'CERTIFICATE'),
+      ca: certificatesToPEM(bundle),
     }),
   });
+}
+
+/**
+ * Builds the jwt transport from a trust bundle source: waits for the first
+ * bundle (up to `config.spiffeSvidTimeout` seconds) and then follows its
+ * rotations. The JWT-SVID itself is fetched on every request.
+ */
+export async function createJwtTransportFromSource(
+  config: Config,
+  source: X509BundleSource,
+): Promise<RotatingTransport> {
+  let first: Uint8Array[];
+  try {
+    first = await source.waitForFirst(config.spiffeSvidTimeout * 1000);
+  } catch (e) {
+    source.close();
+    throw e;
+  }
+  const transport = new RotatingTransport(jwtTransportFor(config, first), source);
+  source.onUpdate((bundle) => {
+    transport.update(jwtTransportFor(config, bundle));
+  });
+  return transport;
+}
+
+async function createJWTTransport(config: Config): Promise<Transport> {
+  if (config.spiffeEndpointSocket === '') {
+    throw new Error('SPIFFE socket path is required for JWT authentication');
+  }
+  return createJwtTransportFromSource(config, new X509BundleSource(config.spiffeEndpointSocket));
 }
 
 async function createTLSTransport(config: Config): Promise<Transport> {

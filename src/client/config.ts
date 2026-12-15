@@ -49,7 +49,7 @@ function parseCommaScopes(value: string | undefined, defaultList: string[]): str
 export class Config {
   static DEFAULT_SERVER_ADDRESS = '127.0.0.1:8888';
   static DEFAULT_SPIFFE_ENDPOINT_SOCKET = '';
-  /** Seconds to wait for the first X.509-SVID in x509 mode. */
+  /** Seconds to wait for the first X.509-SVID (x509) or trust bundle (jwt). */
   static DEFAULT_SPIFFE_SVID_TIMEOUT = 30;
   static DEFAULT_AUTH_MODE = '';
   static DEFAULT_AUTH_TOKEN = '';
@@ -69,7 +69,10 @@ export class Config {
 
   serverAddress: string;
   spiffeEndpointSocket: string;
-  /** Seconds to wait for the first X.509-SVID in x509 mode, e.g. until SPIRE has issued the identity. */
+  /**
+   * Seconds to wait for SPIRE's first X.509-SVID (x509 mode) or trust bundle
+   * (jwt mode), e.g. until SPIRE has issued the workload's identity.
+   */
   spiffeSvidTimeout: number;
   authMode: AuthMode;
   authToken: string;
